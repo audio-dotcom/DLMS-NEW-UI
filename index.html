@@ -425,7 +425,7 @@ function setSt(on){ST=on;paintSt();
 function onDrop(force){
  if(!force&&dev&&dev.gatt&&dev.gatt.connected)return;      // event lama dari koneksi sebelumnya, abaikan
  const was=connected;
- if(was&&q.size)dirty=true;                                 // ada perubahan yg belum sempat terkirim -> kirim ulang saat tersambung lagi
+ /* perubahan yg belum sempat terkirim dibuang (q.clear di bawah): saat tersambung lagi, ALAT yang jadi acuan, bukan aplikasi */
  q.clear();keyAt.clear();DUMP.buf=null;SYS.t=0;gen++;busy=false;gq=Promise.resolve();ch={};connected=false;INFO.authed=1;INFO.ok=0;
  GW.splice(0).forEach(w=>{w.done=true;clearTimeout(w.t);w.rej(new Error('Koneksi terputus'))});
  NOTE='';NOTEBAD=false;for(let i=0;i<6;i++){lv[i]=-60}setSt(false);renderSys();
@@ -482,9 +482,10 @@ function pullStatus(force){
 async function startLink(){
  lastRx=Date.now();lastPoll=Date.now();
  try{
-  if(dirty){dirty=false;syncAll();return}                  // koneksi sempat putus saat ada perubahan belum terkirim: aplikasi menang
+  /* tiap tersambung (buka web / sambung ulang): aplikasi MENERIMA seluruh setingan dari alat, tidak pernah mengirim setingannya ke alat */
   setNote('membaca setingan alat…');
-  const ok=await pullStatus(true);
+  let ok=await pullStatus(true);
+  if(!ok&&connected)ok=await pullStatus(true);             // belum ada balasan -> coba sekali lagi
   setNote('');
   toast(ok?(INFO.stVer<3?'Setingan alat dimuat (sebagian – lihat tab Sistem)':'Setingan alat dimuat'):'Alat belum mengirim status – tekan "Ambil dari alat" di tab Sistem',3000);
  }catch(e){setNote('')}}
