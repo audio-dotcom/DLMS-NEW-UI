@@ -148,6 +148,8 @@ canvas{width:100%;background:var(--bg);border:1px solid var(--ln);border-radius:
 #toast{position:fixed;left:50%;bottom:calc(80px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;background:#1b2634;color:#fff;border:1px solid #33465c;padding:9px 14px;border-radius:20px;font-size:13px;max-width:90vw;text-align:center}
 @media (orientation:landscape){#toast{bottom:16px}}
 @media (max-width:420px){#clk{display:none}.sl{grid-template-columns:70px 1fr 84px}.xr{grid-template-columns:32px 1fr 80px}}
+.mrow{margin:9px 0}.mrow .l{font-size:13px}.mrow .bar{margin:4px 0 2px}.mrow .bar i{transition:width .3s}.mrow .dm{font-size:11px}
+.mg{display:grid;grid-template-columns:1fr auto;gap:3px 10px;font-size:13px;margin:10px 0 4px}.mg b{text-align:right}.mg .w{color:#e6a100}.mg .x{color:#ff6b6b}
 </style></head><body>
 
 <!-- ===== SPLASH ===== -->
@@ -233,12 +235,12 @@ canvas{width:100%;background:var(--bg);border:1px solid var(--ln);border-radius:
      <div>
       <div class="card"><h4>Koneksi</h4>
        <div class="field"><span>Status</span><b id="sst">-</b></div>
-       <div class="field"><span>Versi aplikasi</span><span>v2.2.0</span></div>
+       <div class="field"><span>Versi aplikasi</span><span>v2.3.0</span></div>
        <div class="field"><span>Sambung otomatis &amp; langsung masuk</span><input type="checkbox" id="aut"></div>
        <button id="bc3" style="width:100%">Hubungkan</button>
        <div class="two" style="margin-top:6px"><button id="sp" class="needs">Ambil dari alat</button><button id="sy" class="needs">Kirim ke alat</button></div>
        <div class="dm" id="stw" hidden style="margin-top:6px;color:#e6a100"></div>
-       <div class="dm" style="margin-top:6px"><b>Ambil dari alat</b> = tampilan mengikuti setingan DLMS (otomatis juga tiap sambung &amp; tiap beberapa detik). <b>Kirim ke alat</b> = setingan di aplikasi ditulis ulang ke alat. PEQ &amp; Delay belum dikirim balik oleh alat, jadi tampilannya memakai data terakhir di aplikasi.</div>
+       <div class="dm" style="margin-top:6px"><b>Ambil dari alat</b> = tampilan mengikuti setingan DLMS (otomatis juga tiap sambung &amp; tiap beberapa detik). <b>Kirim ke alat</b> = setingan di aplikasi ditulis ulang ke alat. PEQ &amp; Delay ikut diambil dari alat kalau firmware sudah versi baru; di firmware lama tampilannya memakai data terakhir di aplikasi (tekan Kirim ke alat supaya alat mengikuti).</div>
        <div class="dm" id="nobt" hidden style="margin-top:6px">Browser ini tidak mendukung Web Bluetooth. Pakai Chrome di Android / PC.</div>
       </div>
       <div class="card needs"><h4>Alat DLMS</h4>
@@ -251,6 +253,11 @@ canvas{width:100%;background:var(--bg);border:1px solid var(--ln);border-radius:
       </div>
      </div>
      <div>
+      <div class="card needs"><div class="l"><h4 style="margin:0">Monitor ESP32</h4><span class="dm" id="monst">-</span></div>
+       <div id="monb"></div>
+       <button id="monrs" style="width:100%;margin-top:6px">Reset puncak beban audio</button>
+       <div class="dm" style="margin-top:6px">Data live dari alat tiap 2 detik selama halaman Sistem dibuka. Beban audio dibanding batas waktu 1 blok (jika puncak mendekati 100%, suara bisa putus-putus).</div>
+      </div>
       <div class="card needs"><h4>Logo alat (160&times;128)</h4>
        <canvas id="lgc" width="160" height="128" style="width:min(100%,320px);height:auto;aspect-ratio:160/128;margin:0 auto;image-rendering:auto"></canvas>
        <div class="dm" id="lgi" style="margin:6px 0"></div>
@@ -419,7 +426,7 @@ function onDrop(force){
  if(!force&&dev&&dev.gatt&&dev.gatt.connected)return;      // event lama dari koneksi sebelumnya, abaikan
  const was=connected;
  if(was&&q.size)dirty=true;                                 // ada perubahan yg belum sempat terkirim -> kirim ulang saat tersambung lagi
- q.clear();keyAt.clear();DUMP.buf=null;gen++;busy=false;gq=Promise.resolve();ch={};connected=false;INFO.authed=1;INFO.ok=0;
+ q.clear();keyAt.clear();DUMP.buf=null;SYS.t=0;gen++;busy=false;gq=Promise.resolve();ch={};connected=false;INFO.authed=1;INFO.ok=0;
  GW.splice(0).forEach(w=>{w.done=true;clearTimeout(w.t);w.rej(new Error('Koneksi terputus'))});
  NOTE='';NOTEBAD=false;for(let i=0;i<6;i++){lv[i]=-60}setSt(false);renderSys();
  if(was&&!$('#app').hidden){toast('Koneksi terputus');setTimeout(armAuto,2000)}}
@@ -459,7 +466,7 @@ async function afterConnect(){
  if(INFO.pin&&!INFO.authed){const ok=await askPin();if(!ok){try{dev.gatt.disconnect()}catch(e){}return false}try{await gcmd([0x13],2500)}catch(e){}}
  return true}
 /* tarik seluruh setingan dari alat (dengan balasan ditunggu + ulang). force = selalu dipakai; tidak force = dibuang kalau user baru saja mengubah sesuatu */
-let stW=null,stP=null;
+let stW=null,stP=null,OLDFW=false;   // OLDFW: alat belum mengerti dump bertahap (firmware lama) -> pakai status biasa
 function pullStatus(force){
  if(stP)return stP;
  stP=(async()=>{
@@ -467,9 +474,9 @@ function pullStatus(force){
    if(!connected)return false;
    let res;const got=new Promise(r=>res=r);
    stW={r:res,t:Date.now(),force:!!force};
-   try{await gio(()=>wr(ch.C,new Uint8Array(i<2?[0x18,force?2:1]:[0x0B])),3000)}catch(e){}   // 0x18 = dump bertahap (status + PEQ + delay); 0x0B = firmware lama
+   try{await gio(()=>wr(ch.C,new Uint8Array(!OLDFW&&i<1?[0x18,force?2:1]:[0x0B])),3000)}catch(e){}   // 0x18 = dump bertahap (status + PEQ + delay); 0x0B = firmware lama
    const ok=await Promise.race([got,wait(force?3500:3000).then(()=>false)]);
-   stW=null;if(ok)return true}
+   stW=null;if(ok){if(i>=1)OLDFW=true;return true}}
   return false})().finally(()=>{stP=null});
  return stP}
 async function startLink(){
@@ -520,14 +527,37 @@ function onNote(k,d){lastRx=Date.now();
    Tidak bergantung ukuran MTU HP. Paket yg hilang/tidak berurutan -> dump dibuang, ditunggu/diminta ulang. */
 const DUMP={mode:0,len:0,buf:null,got:0};
 function onDump(d){if(d.length<5)return;const mode=d[1],off=d[2]|d[3]<<8;
- if(off===0){DUMP.mode=mode;DUMP.len=mode===2?396:118;DUMP.buf=new Uint8Array(DUMP.len);DUMP.got=0}
+ if(off===0){DUMP.mode=mode;DUMP.len=mode===2?396:mode===3?61:118;DUMP.buf=new Uint8Array(DUMP.len);DUMP.got=0}
  if(!DUMP.buf||mode!==DUMP.mode||off!==DUMP.got)return;
  const n=Math.min(d.length-4,DUMP.len-off);DUMP.buf.set(d.subarray(4,4+n),off);DUMP.got+=n;
- if(DUMP.got>=DUMP.len){const b=DUMP.buf;DUMP.buf=null;if(mode===2)applyPeq(b.subarray(118));parseStatus(b.subarray(0,118))}}
+ if(DUMP.got>=DUMP.len){const b=DUMP.buf;DUMP.buf=null;if(mode===3)parseSys(b);else{if(mode===2)applyPeq(b.subarray(118));parseStatus(b.subarray(0,118))}}}
 function applyPeq(b){let p=0;const u=()=>b[p++],r16=()=>{const v=b[p]|b[p+1]<<8;p+=2;return v},s16=()=>{const v=r16();return v>32767?v-65536:v};
  for(let c=0;c<6;c++)for(let n=0;n<9;n++){const k=S.peq[c][n];k.f=clamp(u(),0,32);k.g=clamp(s16(),-150,150);k.q=clamp(r16(),3,120)}
  for(let i=0;i<4;i++)S.delay[i]=clamp(s16(),0,3000);
  save();if(editing())needRender=true;else renderAll()}
+/* ---------- Monitor ESP32 (tab Sistem) ---------- */
+const SYS={d:null,t:0};
+const MONR=['Tidak diketahui','Nyala normal','Tombol reset','Restart software','CRASH program (panic)','Watchdog interrupt','Watchdog task','Watchdog','Deep sleep','BROWNOUT (tegangan turun)','SDIO','USB','JTAG','eFuse','Power glitch','CPU lockup'],MONBAD=[4,5,6,7,9,14,15];
+const fB=n=>n>=1048576?(n/1048576).toFixed(2)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
+const fUp=s=>{const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return(d?d+' hr ':'')+h+' jam '+m+' mnt'};
+const lvc=p=>p>=90?'#e33':p>=70?'#e6a100':'#2ecc71';
+function parseSys(b){let p=0;const u8=()=>b[p++],u16=()=>{const v=b[p]|b[p+1]<<8;p+=2;return v},i16=()=>{const v=u16();return v>32767?v-65536:v},u32=()=>{const v=(b[p]|b[p+1]<<8|b[p+2]<<16|b[p+3]<<24)>>>0;p+=4;return v};
+ const o={ver:u8(),rr:u8(),rev:u8(),cpu:u16(),temp:i16(),up:u32(),hT:u32(),hF:u32(),hM:u32(),hL:u32(),pT:u32(),pF:u32(),pM:u32(),fS:u32(),sk:u32(),skF:u32(),bm:u16(),bp:u16(),bb:u16(),sU:u16(),sA:u16()};
+ SYS.d=o;SYS.t=Date.now();renderMon()}
+function mrow(l,txt,pct,det){return '<div class="mrow"><div class="l"><span>'+l+'</span><b>'+txt+'</b></div>'+(pct==null?'':'<div class="bar"><i style="width:'+clamp(pct,0,100)+'%;background:'+lvc(pct)+'"></i></div>')+(det?'<div class="dm">'+det+'</div>':'')+'</div>'}
+function renderMon(){const m=$('#monb');if(!m)return;const d=SYS.d,st=$('#monst'),fresh=SYS.t&&Date.now()-SYS.t<6000;
+ st.textContent=!connected?'belum terhubung':fresh?'● live':SYS.t?'data lama':'menunggu data…';
+ if(!d){m.innerHTML='<div class="dm">'+(connected?'Menunggu data dari alat… Kalau tidak muncul, firmware alat belum mendukung monitor (upload .ino terbaru).':'Hubungkan alat untuk melihat status ESP32.')+'</div>';return}
+ const tc=d.temp===-32768?null:d.temp/10,hp=(d.hT-d.hF)/d.hT*100,fl=d.sk/(d.sk+d.skF)*100,ab=d.bb?d.bm/d.bb*100:0,ap=d.bb?d.bp/d.bb*100:0;
+ let h=mrow('Suhu chip',tc==null?'n/a':tc.toFixed(1)+' °C',tc==null?null:(tc-20)/70*100);
+ h+=mrow('RAM internal',hp.toFixed(0)+'% terpakai',hp,'Bebas '+fB(d.hF)+' dari '+fB(d.hT)+' · terendah '+fB(d.hM)+' · blok terbesar '+fB(d.hL));
+ h+=d.pT?mrow('PSRAM',((d.pT-d.pF)/d.pT*100).toFixed(0)+'% terpakai',(d.pT-d.pF)/d.pT*100,'Bebas '+fB(d.pF)+' dari '+fB(d.pT)+' · terendah '+fB(d.pM)):mrow('PSRAM','tidak terdeteksi');
+ h+=mrow('Firmware (flash)',fl.toFixed(0)+'% partisi',fl,fB(d.sk)+' dari '+fB(d.sk+d.skF)+' · chip flash '+fB(d.fS));
+ h+=mrow('Beban blok audio',d.bm+' µs / '+d.bb+' µs',ab,'Maks 3 detik terakhir '+ab.toFixed(0)+'% · puncak '+d.bp+' µs ('+ap.toFixed(0)+'%)');
+ const rb=MONBAD.includes(d.rr),sw=v=>v<1024?'x':v<2048?'w':'';
+ h+='<div class="mg"><span>CPU</span><b>'+d.cpu+' MHz</b><span>Nyala sejak</span><b>'+fUp(d.up)+'</b><span>Reset terakhir</span><b class="'+(rb?'x':'')+'">'+(MONR[d.rr]||d.rr)+'</b><span>Revisi chip</span><b>v'+d.rev+'</b><span>Sisa stack UI task</span><b class="'+sw(d.sU)+'">'+fB(d.sU)+'</b><span>Sisa stack audio task</span><b class="'+sw(d.sA)+'">'+fB(d.sA)+'</b></div>';
+ m.innerHTML=h}
+function pollSys(){if(PAGE==='sys'&&connected&&!DUMP.buf&&!stP)send('sys',[0x19])}
 function parseInfo(d){let p=8;if(d.length<8)return;const n=Math.min(d[7],d.length-8);
  INFO.pin=d[2];INFO.authed=d[3];INFO.fs=d[4];INFO.lb=d[5];INFO.ls=d[6];INFO.name=String.fromCharCode(...d.slice(8,8+n));p=8+n;
  if(d.length>=p+6){INFO.w=d[p]|d[p+1]<<8;INFO.h=d[p+2]|d[p+3]<<8;INFO.idle=d[p+4]|d[p+5]<<8;p+=6}
@@ -905,7 +935,7 @@ function go(p){const prev=PAGE;const d=DSPMAP[p];if(d){tab=d;S.tab=d;PAGE='dsp'}
  if(PAGE==='dsp')drawTab();else ANIM=null;
  syncSpec();   // minta spektrum sesuai halaman yang dibuka (atau hentikan kalau tidak perlu)
  if(p==='rta'){specAt=Date.now();specDirty=true;drawSpec();syncSpec()}
- if(p==='in')renderIn();if(p==='home')renderCards();if(p==='sys'){renderSys();lgDraw()}}
+ if(p==='in')renderIn();if(p==='home')renderCards();if(p==='sys'){renderSys();lgDraw();renderMon();pollSys()}}
 $$('#nav a').forEach(a=>a.onclick=e=>{e.preventDefault();go(a.dataset.p)});
 function renderAll(){renderCards();renderIn();renderSys();if(PAGE==='dsp'){if(tab==='x'&&XU.length)xSync();else drawTab()}}
 function enterApp(){$('#splash').hidden=true;$('#login').hidden=true;$('#app').hidden=false;go('home');renderAll()}
@@ -921,7 +951,7 @@ async function boot(){
 /* ---------- start ---------- */
 $('#bc').onclick=$('#bc2').onclick=$('#bc3').onclick=()=>{if(dev&&dev.gatt.connected){manual=true;dev.gatt.disconnect()}else if(!navigator.bluetooth)modal({title:'Tidak didukung',msg:'Browser ini tidak mendukung Web Bluetooth. Pakai Chrome di Android / PC.',cancel:false});else{manual=false;directTries=0;connect(true)}};
 $('#rt').onclick=()=>{specOn=!specOn;specAt=Date.now();specDirty=true;$('#rt').className=specOn?'on':'';if(!specOn){spec=new Uint8Array(32);pk.fill(0);drawSpec()}syncSpec()};
-setInterval(()=>{if(wantSpec())syncSpec()},1500);setInterval(hb,2000);
+setInterval(()=>{if(wantSpec())syncSpec()},1500);setInterval(hb,2000);setInterval(pollSys,2000);setInterval(()=>{if(PAGE==='sys')renderMon()},1000);$('#monrs').onclick=()=>{if(!connected)return toast('Hubungkan alat dulu');send('sysrs',[0x1A]);if(SYS.d)SYS.d.bp=0;renderMon();toast('Puncak beban audio direset')};
 $('#rs').onchange=()=>{S.rch=+$('#rs').value;save();syncSpec()};$('#rp').onchange=()=>{S.rpt=+$('#rp').value;save();syncSpec()};
 RSRC.forEach(([n,v])=>$('#rs').add(new Option(n,v)));RPT.forEach((n,i)=>$('#rp').add(new Option(n,i)));$('#rs').value=S.rch;$('#rp').value=S.rpt;
 th_(LS.get('dlmsT','dark'));
