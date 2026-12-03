@@ -233,7 +233,7 @@ canvas{width:100%;background:var(--bg);border:1px solid var(--ln);border-radius:
      <div>
       <div class="card"><h4>Koneksi</h4>
        <div class="field"><span>Status</span><b id="sst">-</b></div>
-       <div class="field"><span>Versi aplikasi</span><span>v2.1.0</span></div>
+       <div class="field"><span>Versi aplikasi</span><span>v2.2.0</span></div>
        <div class="field"><span>Sambung otomatis &amp; langsung masuk</span><input type="checkbox" id="aut"></div>
        <button id="bc3" style="width:100%">Hubungkan</button>
        <div class="two" style="margin-top:6px"><button id="sp" class="needs">Ambil dari alat</button><button id="sy" class="needs">Kirim ke alat</button></div>
@@ -321,7 +321,8 @@ const asc=s=>[...s].map(c=>c.charCodeAt(0));
 let saved={};try{saved=JSON.parse(LS.get('dlms','{}'))||{}}catch(e){}
 const S=Object.assign({gain:[0,0,0,0],mute:0,hpf:[20,20,20,20],lpf:[20000,20000,20000,20000],ht:[0,0,0,0],lt:[0,0,0,0],route:[0,1,2,2],phase:0,ig:[0,0],
  lim:Array.from({length:6},()=>({t:0,r:20,a:5,l:200})),delay:[0,0,0,0],peq:Array.from({length:6},()=>Array.from({length:9},()=>({f:19,g:0,q:10}))),gate:Array.from({length:4},()=>({e:0,t:-50,a:5,r:150})),gen:{m:0,l:-20},slot:0,tab:'x',ch:0,rch:4,rpt:0,pn:['','','','',''],page:'home'},saved);
-const save=()=>LS.set('dlms',JSON.stringify(S));
+let saveT=0;const saveNow=()=>{clearTimeout(saveT);saveT=0;LS.set('dlms',JSON.stringify(S))};const save=()=>{if(!saveT)saveT=setTimeout(saveNow,300)};
+addEventListener('pagehide',saveNow);document.addEventListener('visibilitychange',()=>{if(document.hidden)saveNow()});
 let tab=S.tab||'x',PAGE='home',ANIM=null;
 const lv=[-60,-60,-60,-60,-60,-60],lvs=[...lv],GO=[0,0,0,0];
 const INFO={pin:0,authed:1,fs:0,lb:0,ls:0,name:'',w:160,h:128,idle:0,theme:-1,tn:6,ok:0};
@@ -364,7 +365,7 @@ function row(l,min,max,step,val,fmt,cb){const d=document.createElement('div');d.
  const i=d.children[1],b=d.children[2];b.textContent=fmt(+i.value);i.oninput=()=>{b.textContent=fmt(+i.value);cb(+i.value)};return d}
 
 /* ---------- BLE ---------- */
-let ch={},dev=null,q=new Map(),busy=false,gen=0,failCnt=0,specOn=false,demo=false,connecting=false,connected=false,LOCK=false,manual=false,dirty=false;
+let connectAt=0,ch={},dev=null,q=new Map(),busy=false,gen=0,failCnt=0,specOn=false,demo=false,connecting=false,connected=false,LOCK=false,manual=false,dirty=false;
 let lastRx=0,lastSend=0,lastPoll=0,OPBUSY=0,hbBusy=false,hbFail=0,NOTE='',NOTEBAD=false,needRender=false;
 const GW=[];const rmW=w=>{const i=GW.indexOf(w);i>=0&&GW.splice(i,1)};
 const wr=(c,d)=>c.writeValueWithResponse?c.writeValueWithResponse(d):c.writeValue(d);
@@ -378,14 +379,19 @@ function gio(fn,ms=3000){
  const p=gq.then(run);gq=p.catch(()=>{});return p}
 const linked=()=>!!(ch.C&&dev&&dev.gatt&&dev.gatt.connected);
 function setNote(t,bad){NOTE=t||'';NOTEBAD=!!bad;paintSt()}
+/* Tiap kunci (mis. PEQ band 3) dikirim paling cepat tiap KGAP ms; nilai terbaru menggantikan yg lama di antrean.
+   Geseran PEQ/slider yang menghasilkan puluhan event per detik jadi ~15 tulisan/detik -> link BLE tidak kebanjiran. */
+const KGAP=70,keyAt=new Map();
 function send(key,bytes){if(!connected)return;q.set(key,bytes);if(key!=='sp')lastSend=Date.now();if(!busy)pump()}
+function nextKey(){const now=Date.now();let best=null,wt=1e9;for(const k of q.keys()){const w=(keyAt.get(k)||0)+KGAP-now;if(w<=0)return[k,0];if(w<wt){wt=w;best=k}}return[best,Math.max(wt,0)]}
 async function pump(){busy=true;const g=gen;if(!NOTE)setNote('mengirim…');
  while(q.size&&g===gen){
   if(!linked())break;
-  const[k,b]=q.entries().next().value,d=new Uint8Array(b);let ok=false,hung=false;
-  for(let t=0;t<3&&!ok&&g===gen;t++){try{await gio(()=>wr(ch.C,d),3000);ok=true}catch(e){if(!linked())break;if(e.timeout){hung=true;break}await wait(120)}}   // macet (timeout) = link mati, jangan diulang-ulang
+  const[k,w]=nextKey();if(w>0){await wait(w);if(g!==gen)return;if(!linked())break}
+  const b=q.get(k);if(!b)continue;const d=new Uint8Array(b);let ok=false,hung=false;
+  for(let t=0;t<3&&!ok&&g===gen;t++){try{await gio(()=>wr(ch.C,d),5000);ok=true}catch(e){if(!linked())break;if(e.timeout){hung=true;break}await wait(120)}}   // macet (timeout) = link mati, jangan diulang-ulang
   if(g!==gen)return;
-  if(ok){failCnt=0;if(q.get(k)===b)q.delete(k)}   // kalau nilai baru masuk saat menulis, biarkan terkirim lagi
+  if(ok){failCnt=0;lastRx=Date.now();keyAt.set(k,Date.now());if(q.get(k)===b)q.delete(k)}   // kalau nilai baru masuk saat menulis, biarkan terkirim lagi
   else if(!linked())break;
   else if(hung||++failCnt>=2){failCnt=0;busy=false;setNote('kirim gagal',1);linkBad('Pengiriman ke alat gagal');return}
   await wait(4)}
@@ -396,7 +402,8 @@ function gcmd(b,ms=4000){return new Promise((res,rej)=>{
  w.fin=()=>{w.done=true;clearTimeout(w.t);rmW(w)};
  /* batas waktu balasan baru mulai setelah perintah benar-benar terkirim (antrean tulis bisa panjang) */
  gio(()=>wr(ch.G,new Uint8Array(b)),6000).then(()=>{if(w.done)return;w.t=setTimeout(()=>{if(w.done)return;w.fin();rej(new Error('Alat tidak membalas'))},ms)},e=>{if(w.done)return;w.fin();rej(e)})})}
-async function step(name,fn,n=3){for(let i=0;i<n;i++){try{return await fn()}catch(e){if(i===n-1){e.message=name+': '+e.message;throw e}await wait(500)}}}
+const tmo=(p,ms,msg)=>new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error(msg)),ms);Promise.resolve(p).then(v=>{clearTimeout(t);res(v)},e=>{clearTimeout(t);rej(e)})});
+async function step(name,fn,n=3){for(let i=0;i<n;i++){try{return await tmo(fn(),9000,'macet (timeout)')}catch(e){if(i===n-1){e.message=name+': '+e.message;throw e}await wait(500)}}}
 
 let ST=false;
 function paintSt(){const s=$('#st'),on=ST;
@@ -412,17 +419,17 @@ function onDrop(force){
  if(!force&&dev&&dev.gatt&&dev.gatt.connected)return;      // event lama dari koneksi sebelumnya, abaikan
  const was=connected;
  if(was&&q.size)dirty=true;                                 // ada perubahan yg belum sempat terkirim -> kirim ulang saat tersambung lagi
- q.clear();gen++;busy=false;gq=Promise.resolve();ch={};connected=false;INFO.authed=1;INFO.ok=0;
+ q.clear();keyAt.clear();DUMP.buf=null;gen++;busy=false;gq=Promise.resolve();ch={};connected=false;INFO.authed=1;INFO.ok=0;
  GW.splice(0).forEach(w=>{w.done=true;clearTimeout(w.t);w.rej(new Error('Koneksi terputus'))});
  NOTE='';NOTEBAD=false;for(let i=0;i<6;i++){lv[i]=-60}setSt(false);renderSys();
- if(was&&!$('#app').hidden){toast('Koneksi terputus');setTimeout(armAuto,1500)}}
+ if(was&&!$('#app').hidden){toast('Koneksi terputus');setTimeout(armAuto,2000)}}
 /* link dianggap mati (tulis gagal / alat diam) -> putuskan paksa lalu sambung ulang otomatis */
 function linkBad(why){if(!connected)return;toast(why+' – menyambung ulang…',3500);
  try{dev&&dev.gatt.disconnect()}catch(e){}
  setTimeout(()=>{if(connected)onDrop(true)},1200)}
 async function openGatt(d){
  if(!d.__ev){d.__ev=1;d.addEventListener('gattserverdisconnected',()=>onDrop())}
- const sv=await step('layanan BLE',async()=>{try{const g=await d.gatt.connect();await wait(800);return await g.getPrimaryService(U.S)}
+ const sv=await step('layanan BLE',async()=>{try{const g=await tmo(d.gatt.connect(),12000,'tidak menemukan alat (timeout)');await wait(800);return await g.getPrimaryService(U.S)}
   catch(e){try{d.gatt.disconnect()}catch(_){}await wait(600);throw e}},4);
  ch={};ch.C=await step('karakteristik kontrol',()=>sv.getCharacteristic(U.C));
  for(const[k,id]of[['T',U.T],['R',U.R],['P',U.P],['G',U.G]]){
@@ -432,7 +439,7 @@ async function openGatt(d){
  connected=true;lastRx=Date.now();failCnt=0;setSt(true);
  return await afterConnect()}
 async function connect(pick){
- if(connecting)return false;connecting=true;setSt('busy');
+ if(connecting){if(Date.now()-connectAt>45000)connecting=false;else return false}connecting=true;connectAt=Date.now();setSt('busy');
  try{
   if(pick)manual=false;
   if(pick||!dev)dev=await navigator.bluetooth.requestDevice({filters:[{services:[U.S]}]});
@@ -460,8 +467,8 @@ function pullStatus(force){
    if(!connected)return false;
    let res;const got=new Promise(r=>res=r);
    stW={r:res,t:Date.now(),force:!!force};
-   try{await gio(()=>wr(ch.C,new Uint8Array([0x0B])),3000)}catch(e){}
-   const ok=await Promise.race([got,wait(force?1800:2500).then(()=>false)]);
+   try{await gio(()=>wr(ch.C,new Uint8Array(i<2?[0x18,force?2:1]:[0x0B])),3000)}catch(e){}   // 0x18 = dump bertahap (status + PEQ + delay); 0x0B = firmware lama
+   const ok=await Promise.race([got,wait(force?3500:3000).then(()=>false)]);
    stW=null;if(ok)return true}
   return false})().finally(()=>{stP=null});
  return stP}
@@ -508,7 +515,19 @@ function onNote(k,d){lastRx=Date.now();
  else if(k==='G'){
   if(d[0]===0x13&&d[1]===0)parseInfo(d);
   const i=GW.findIndex(w=>w.cmd===d[0]);if(i>=0){const w=GW[i];w.fin();w.res(d)}}
- else if(k==='T')parseStatus(d)}
+ else if(k==='T'){if(d[0]===0xE0)onDump(d);else parseStatus(d)}}
+/* Dump bertahap dari alat: paket [0xE0, mode, offLo, offHi, data<=16]. mode 1 = status(118), mode 2 = status + PEQ(270) + delay(8).
+   Tidak bergantung ukuran MTU HP. Paket yg hilang/tidak berurutan -> dump dibuang, ditunggu/diminta ulang. */
+const DUMP={mode:0,len:0,buf:null,got:0};
+function onDump(d){if(d.length<5)return;const mode=d[1],off=d[2]|d[3]<<8;
+ if(off===0){DUMP.mode=mode;DUMP.len=mode===2?396:118;DUMP.buf=new Uint8Array(DUMP.len);DUMP.got=0}
+ if(!DUMP.buf||mode!==DUMP.mode||off!==DUMP.got)return;
+ const n=Math.min(d.length-4,DUMP.len-off);DUMP.buf.set(d.subarray(4,4+n),off);DUMP.got+=n;
+ if(DUMP.got>=DUMP.len){const b=DUMP.buf;DUMP.buf=null;if(mode===2)applyPeq(b.subarray(118));parseStatus(b.subarray(0,118))}}
+function applyPeq(b){let p=0;const u=()=>b[p++],r16=()=>{const v=b[p]|b[p+1]<<8;p+=2;return v},s16=()=>{const v=r16();return v>32767?v-65536:v};
+ for(let c=0;c<6;c++)for(let n=0;n<9;n++){const k=S.peq[c][n];k.f=clamp(u(),0,32);k.g=clamp(s16(),-150,150);k.q=clamp(r16(),3,120)}
+ for(let i=0;i<4;i++)S.delay[i]=clamp(s16(),0,3000);
+ save();if(editing())needRender=true;else renderAll()}
 function parseInfo(d){let p=8;if(d.length<8)return;const n=Math.min(d[7],d.length-8);
  INFO.pin=d[2];INFO.authed=d[3];INFO.fs=d[4];INFO.lb=d[5];INFO.ls=d[6];INFO.name=String.fromCharCode(...d.slice(8,8+n));p=8+n;
  if(d.length>=p+6){INFO.w=d[p]|d[p+1]<<8;INFO.h=d[p+2]|d[p+3]<<8;INFO.idle=d[p+4]|d[p+5]<<8;p+=6}
@@ -572,11 +591,11 @@ async function armAuto(){
  const d=(await permDevice())||dev;if(!d)return 'none';       // getDevices tidak ada / kosong: pakai perangkat yg barusan tersambung
  if(arm||connected||connecting)return 'skip';
  dev=d;arm=new AbortController();
- const go=async()=>{arm=null;if(connected||connecting||!autoOn())return;await connect(false);if(!connected&&directTries++<10)setTimeout(armAuto,4000)};
+ const go=async()=>{arm=null;if(connected||connecting||!autoOn())return;await connect(false);if(!connected){directTries++;setTimeout(armAuto,Math.min(12000,2500+directTries*1000))}};
  if(d.watchAdvertisements){
   const h=()=>{d.removeEventListener('advertisementreceived',h);try{arm&&arm.abort()}catch(e){}go()};
   d.addEventListener('advertisementreceived',h);
-  try{await d.watchAdvertisements({signal:arm.signal})}catch(e){d.removeEventListener('advertisementreceived',h);arm=null;if(directTries++<3)go()}
+  try{await d.watchAdvertisements({signal:arm.signal})}catch(e){d.removeEventListener('advertisementreceived',h);arm=null;directTries++;go()}
  }else go();
  return 'armed'}
 const waitConnected=ms=>new Promise(r=>{const t0=Date.now();(function c(){if(connected)r(true);else if(Date.now()-t0>ms)r(false);else setTimeout(c,150)})()});
