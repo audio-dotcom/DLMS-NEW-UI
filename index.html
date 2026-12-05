@@ -410,7 +410,7 @@ function gcmd(b,ms=4000){return new Promise((res,rej)=>{
  /* batas waktu balasan baru mulai setelah perintah benar-benar terkirim (antrean tulis bisa panjang) */
  gio(()=>wr(ch.G,new Uint8Array(b)),6000).then(()=>{if(w.done)return;w.t=setTimeout(()=>{if(w.done)return;w.fin();rej(new Error('Alat tidak membalas'))},ms)},e=>{if(w.done)return;w.fin();rej(e)})})}
 const tmo=(p,ms,msg)=>new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error(msg)),ms);Promise.resolve(p).then(v=>{clearTimeout(t);res(v)},e=>{clearTimeout(t);rej(e)})});
-async function step(name,fn,n=3){for(let i=0;i<n;i++){try{return await tmo(fn(),9000,'macet (timeout)')}catch(e){if(i===n-1){e.message=name+': '+e.message;throw e}await wait(500)}}}
+async function step(name,fn,n=3){for(let i=0;i<n;i++){try{return await tmo(fn(),9000,'macet (timeout)')}catch(e){if(i===n-1){const ne=new Error(name+': '+((e&&e.name&&e.name!=='Error'?e.name+' - ':'')+(e&&e.message||e)));ne.name=(e&&e.name)||'Error';ne.cause=e;throw ne}await wait(500)}}}
 
 let ST=false;
 function paintSt(){const s=$('#st'),on=ST;
